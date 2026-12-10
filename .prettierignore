@@ -1,0 +1,17 @@
+dist/
+node_modules/
+.next/
+.turbo/
+coverage/
+pnpm-lock.yaml
+.pnpm-store/
+.expo/
+**/.expo/
+dist-electron/
+release/
+**/dist-electron/
+**/release/
+next-env.d.ts
+**/next-env.d.ts
+*.webmanifest
+**/*.webmanifest
