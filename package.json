@@ -1,31 +1,25 @@
 {
   "name": "exlink-file-transfer",
-  "version": "1.0.1",
   "private": true,
   "scripts": {
-    "build": "turbo build",
-    "dev": "turbo dev",
-    "lint": "turbo lint",
-    "format": "turbo format",
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "lint": "turbo run lint",
+    "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "format:check": "prettier --check .",
-    "typecheck": "turbo typecheck"
+    "check-types": "turbo run check-types",
+    "fix:android": "node scripts/patch-windows-cmake.mjs",
+    "clean:android": "node scripts/patch-windows-cmake.mjs --clean",
+    "postinstall": "node scripts/patch-windows-cmake.mjs && node scripts/ensure-electron.mjs"
   },
   "devDependencies": {
-    "@workspace/eslint-config": "workspace:*",
-    "@workspace/typescript-config": "workspace:*",
-    "prettier": "^3.8.1",
+    "prettier": "3.9.6",
     "prettier-plugin-tailwindcss": "^0.7.2",
-    "turbo": "^2.8.17",
-    "typescript": "5.9.3"
+    "turbo": "^2.11.14",
+    "typescript": "7.0.2"
   },
-  "packageManager": "pnpm@9.15.9",
-  "pnpm": {
-    "overrides": {
-      "react": "19.1.0",
-      "react-dom": "19.1.0"
-    }
-  },
+  "packageManager": "pnpm@11.25.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   }
 }

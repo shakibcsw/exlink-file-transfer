@@ -8,8 +8,8 @@
     "build": "tsc && vite build && electron-builder",
     "release": "tsc && vite build && electron-builder --publish always",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "preview": "vite preview",
-    "postinstall": "node node_modules/electron/install.js"
+    "check-types": "tsc --noEmit",
+    "preview": "vite preview"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
