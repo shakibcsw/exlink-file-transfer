@@ -1,0 +1,307 @@
+import React, { useMemo, useEffect, useRef, useState } from "react"
+import {
+  DarkTheme as NavigationDarkTheme,
+  DefaultTheme as NavigationDefaultTheme,
+  ThemeProvider,
+} from "@react-navigation/native"
+import merge from "deepmerge"
+import { Stack } from "expo-router"
+import { SafeAreaProvider } from "react-native-safe-area-context"
+import { StatusBar } from "expo-status-bar"
+import { SelectionProvider } from "@/hooks/useSelection"
+import { GestureHandlerRootView } from "react-native-gesture-handler"
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet"
+import * as Network from "expo-network"
+import * as Device from "expo-device"
+import { Platform } from "react-native"
+import { useSettingsStore } from "@/store/useSettingsStore"
+import { useDiscoveryStore } from "@/store/useDiscoveryStore"
+import { Paths, Directory } from "expo-file-system"
+import {
+  uniqueNamesGenerator,
+  adjectives,
+  animals,
+} from "unique-names-generator"
+
+import {
+  ThemeProvider as AppThemeProvider,
+  useAppTheme,
+} from "@/context/ThemeContext"
+import { CustomSplashScreen } from "@/components/CustomSplashScreen"
+
+// InnerLayout configures and manages the app's fundamental operations: theming, storage prep, and peer-to-peer device discovery
+function InnerLayout() {
+  // Extract custom theming states from our global Context wrapper
+  const { colorScheme, selectedVariation, isLoaded } = useAppTheme()
+
+  const [splashVisible, setSplashVisible] = useState(true)
+
+  // --- Settings Store Connectors ---
+  // Device identity strings configured dynamically
+  const deviceName = useSettingsStore((state) => state.deviceName)
+  const deviceId = useSettingsStore((state) => state.deviceId)
+  // Setting determining whether this device broadcasts itself to the local network
+  const serverRunning = useSettingsStore((state) => state.serverRunning)
+  // The destination folder chosen by the user or the operating system
+  const saveToFolderPath = useSettingsStore((state) => state.saveToFolderPath)
+  const setSaveToFolderPath = useSettingsStore(
+    (state) => state.setSaveToFolderPath
+  )
+  const setDeviceName = useSettingsStore((state) => state.setDeviceName)
+  const setDeviceId = useSettingsStore((state) => state.setDeviceId)
+
+  // --- Discovery Store Connectors ---
+  // Actions and state flags tracking nearby nodes running the same application
+  const setNearbyDevices = useDiscoveryStore((state) => state.setNearbyDevices)
+  const setIsScanning = useDiscoveryStore((state) => state.setIsScanning)
+  const scanTrigger = useDiscoveryStore((state) => state.scanTrigger) // A numeric toggle to force scans
+
+  // Mutable ref used to hold a persisting list of discovered peers without triggering React re-renders on updates
+  const knownDesktopIps = useRef<Set<string>>(new Set())
+
+  // Map custom color palettes directly into React Navigation's required theme structure
+  const navigationTheme = useMemo(() => {
+    const activeColors = selectedVariation[colorScheme]
+    return {
+      dark: colorScheme === "dark",
+      colors: {
+        primary: activeColors.primary,
+        background: activeColors.background,
+        card: activeColors.elevation?.level2 || activeColors.surface,
+        text: activeColors.onSurface,
+        border: activeColors.outline,
+        notification: activeColors.error,
+      },
+      fonts: {
+        regular: { fontFamily: "", fontWeight: "normal" as const },
+        medium: { fontFamily: "", fontWeight: "500" as const },
+        bold: { fontFamily: "", fontWeight: "bold" as const },
+        heavy: { fontFamily: "", fontWeight: "900" as const },
+      },
+    }
+  }, [colorScheme, selectedVariation])
+
+  // Initialization Hook: Boots up core app states like storage locations and device names
+  useEffect(() => {
+    const initializeSettings = async () => {
+      // 1. Initialize Default File Folder path mapped to 'EXLink' and migrate legacy emulated storage paths that cause EPERM
+      const safeDefaultDir = Paths.document.uri + "/EXLink"
+      if (
+        !saveToFolderPath ||
+        saveToFolderPath === "file:///storage/emulated/0/EXLink"
+      ) {
+        try {
+          const dir = new Directory(safeDefaultDir)
+          if (!dir.exists) {
+            await dir.create()
+            console.log("[Layout] Created default folder:", safeDefaultDir)
+          }
+          setSaveToFolderPath(safeDefaultDir)
+        } catch (e) {
+          console.error("[Layout] Critical folder initialization error:", e)
+        }
+      }
+
+      // 2. Ensure Name and ID states are instantiated properly on first load
+      if (!deviceName || deviceName === "") {
+        const name = uniqueNamesGenerator({
+          dictionaries: [adjectives, animals],
+          length: 2,
+          separator: " ",
+          style: "capital",
+        })
+        setDeviceName(name)
+      }
+
+      if (!deviceId || deviceId === "") {
+        // ID generation based on the octet string of the active LAN IPv4 Address
+        const myIp = await Network.getIpAddressAsync()
+        const id = myIp && myIp.includes(".") ? myIp.split(".").pop()! : "000"
+        setDeviceId(id)
+      }
+    }
+
+    initializeSettings()
+  }, [
+    saveToFolderPath,
+    deviceName,
+    deviceId,
+    setDeviceId,
+    setDeviceName,
+    setSaveToFolderPath,
+  ])
+
+  // Global Discovery Service Hook: Background worker constantly probing subnet for transfer counterparts
+  useEffect(() => {
+    // Gate logic: Do not broadcast network pings if the backend shouldn't run or profile is uninitialized
+    if (!serverRunning || !deviceName || !deviceId) return
+
+    // Helper notifying target devices that our identity is alive mapped directly to them via POST
+    const announceToIps = async (ips: Set<string>) => {
+      try {
+        const myIp = await Network.getIpAddressAsync()
+        // Skip operations if IP fetch fails or IPv6 format slips through explicitly
+        if (!myIp || myIp.includes(":")) return
+
+        const brand = Device.brand || Device.modelName || "Mobile"
+
+        // Ping discovered subset
+        for (const desktopIp of ips) {
+          fetch(`http://${desktopIp}:3030/announce`, {
+            method: "POST", // Handshake payload
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: deviceId, // Our id
+              name: deviceName, // Our public name
+              ip: myIp, // Formatted host
+              port: 3030, // Default app binding
+              platform: "mobile",
+              brand: brand,
+            }),
+          }).catch(() => {
+            // Intentionally swallowed, targets often drop off Wi-Fi silently between updates
+          })
+        }
+      } catch {}
+    }
+
+    // Primary sweeping subnet logic iterating IP offsets 1...254 and hitting a discovery endpoint concurrently
+    const scanSubnet = async () => {
+      try {
+        const myIp = await Network.getIpAddressAsync()
+        if (!myIp || myIp.includes(":")) return
+
+        setIsScanning(true) // Fire up UI spinner hooks universally
+        // Grab subnet prefix (like 192.168.0.)
+        const subnet = myIp.substring(0, myIp.lastIndexOf(".") + 1)
+        const candidates = Array.from({ length: 254 }, (_, i) => i + 1)
+        // Dispatch concurrent promise blasts in batches mapping async network calls to avoid hitting OS limits
+        const batchSize = 35
+
+        const foundDevices: any[] = []
+
+        // Loop synchronously over batched chunks dynamically to pace network congestion effectively
+        for (let i = 0; i < candidates.length; i += batchSize) {
+          const batch = candidates.slice(i, i + batchSize)
+          await Promise.all(
+            batch.map(async (suffix) => {
+              const testIp = subnet + suffix // Reconstruct a specific target string
+              // Ignore hitting the device calling the script
+              if (testIp === myIp) return
+              try {
+                // Short lived controllers to cancel dead sockets forcefully accelerating scans
+                const controller = new AbortController()
+                const timeout = setTimeout(() => controller.abort(), 800)
+                // GET request asking abstract info off the hard-coded standard socket 3030
+                const res = await fetch(
+                  `http://${testIp}:3030/get-server-info`,
+                  {
+                    signal: controller.signal,
+                    headers: { Accept: "application/json" },
+                  }
+                )
+                clearTimeout(timeout) // Clear abort event if fetch beat it
+
+                // Server responded and parsed valid handshake correctly
+                if (res.ok) {
+                  const info = await res.json()
+                  foundDevices.push(info)
+                  knownDesktopIps.current.add(testIp) // Cache explicitly without throwing state change
+                }
+              } catch {} // Swallowed silently given timeouts are intended failure paths
+            })
+          )
+        }
+
+        // Output completely found bulk list to central state directly altering UI layers tracking lists globally
+        setNearbyDevices(foundDevices)
+        setIsScanning(false) // Drop scan flag dynamically
+
+        // Fire implicit connection handshakes backward securely indicating bi-directional access logic
+        if (knownDesktopIps.current.size > 0) {
+          announceToIps(knownDesktopIps.current)
+        }
+      } catch {
+        setIsScanning(false)
+      }
+    }
+
+    // Trigger initial scan immediately.
+    scanSubnet()
+
+    // Keep announcing periodically so desktops that open later still discover this mobile device.
+    const announceInterval = setInterval(() => {
+      if (knownDesktopIps.current.size > 0) {
+        announceToIps(knownDesktopIps.current)
+      }
+    }, 4000)
+
+    // Periodic subnet refresh to discover newly opened desktop apps.
+    const rescanInterval = setInterval(() => {
+      scanSubnet()
+    }, 15000)
+
+    return () => {
+      clearInterval(announceInterval)
+      clearInterval(rescanInterval)
+    }
+  }, [
+    serverRunning,
+    deviceName,
+    deviceId,
+    scanTrigger,
+    setIsScanning,
+    setNearbyDevices,
+  ]) // Listens explicitly to scanTrigger allowing manual user forced rescans remotely
+
+  return (
+    // Wrap entire DOM securely supporting fluid complex gesture logic implicitly
+    <GestureHandlerRootView
+      style={{ flex: 1, backgroundColor: navigationTheme.colors.background }}
+    >
+      {/* SafeArea wrapper to dynamically measure and account for hardware notches padding components */}
+      <SafeAreaProvider>
+        {/* Syncs actual phone indicator time/battery styles to opposite of background contrast automatically */}
+        <StatusBar style={colorScheme === "dark" ? "light" : "dark"} />
+        {/* Core Provider wrappers defining context scopes spanning whole DOM generically */}
+        <SelectionProvider>
+          <BottomSheetModalProvider>
+            {/* Native navigation theming hook directly linked ensuring universal consistency abstractly */}
+            <ThemeProvider value={navigationTheme}>
+              {/* Mount internal Expo Router explicitly hooking '(tabs)' directly once loaded */}
+              {isLoaded && (
+                <Stack
+                  screenOptions={{
+                    headerShown: false,
+                    contentStyle: {
+                      backgroundColor: navigationTheme.colors.background,
+                    },
+                  }}
+                >
+                  <Stack.Screen name="(tabs)" />
+                </Stack>
+              )}
+
+              {/* Custom animated splash screen overlay */}
+              {splashVisible && (
+                <CustomSplashScreen
+                  isAppReady={isLoaded}
+                  onAnimationComplete={() => setSplashVisible(false)}
+                />
+              )}
+            </ThemeProvider>
+          </BottomSheetModalProvider>
+        </SelectionProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
+  )
+}
+
+// Entry component implicitly run when application invokes providing our lowest level Theme Provider hook
+export default function RootLayout() {
+  return (
+    <AppThemeProvider>
+      <InnerLayout />
+    </AppThemeProvider>
+  )
+}
